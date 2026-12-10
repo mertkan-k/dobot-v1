@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dobot V1.0 control</title>
+<style>
+  :root { color-scheme: dark; --bg:#14171c; --panel:#1d2128; --line:#2c323c; --txt:#e6e9ef;
+          --dim:#9aa4b2; --accent:#4c8dff; --warn:#f0b429; --bad:#e5484d; --ok:#43b581; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--txt);
+         font:14px/1.5 ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+  h1 { font-size:17px; margin:0 0 14px; }
+  h2 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim);
+       margin:0 0 10px; }
+  .layout { display:grid; gap:16px; grid-template-columns:auto 300px; align-items:start; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:14px; }
+  .pill { display:inline-flex; align-items:center; gap:7px; padding:5px 12px;
+          border:1px solid var(--line); border-radius:999px; background:var(--panel); }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--dim); }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); }
+  button { font:inherit; color:var(--txt); background:#262c36; border:1px solid var(--line);
+           border-radius:8px; padding:8px 13px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#06101f; font-weight:600; }
+  button.danger { border-color:var(--bad); color:var(--bad); }
+  button.active { background:var(--accent); border-color:var(--accent); color:#06101f; font-weight:600; }
+  input[type=number] { width:70px; font:inherit; color:var(--txt); background:#11141a;
+                       border:1px solid var(--line); border-radius:8px; padding:7px; }
+  label.inline { display:flex; align-items:center; gap:8px; }
+  kbd { background:#11141a; border:1px solid var(--line); border-radius:4px; padding:0 5px;
+        font-size:11px; color:var(--dim); }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:2px 0; }
+  td:first-child { color:var(--dim); }
+  td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .row { display:flex; gap:8px; }
+  .row > button { flex:1; }
+  .err { border-left:3px solid var(--bad); padding:9px 12px; background:#2a1a1c;
+         border-radius:0 8px 8px 0; color:#f3b7b9; margin-bottom:12px; }
+  .hidden { display:none; }
+  .hint { color:var(--dim); font-size:12px; margin-top:10px; }
+  #plot { touch-action:none; cursor:crosshair; display:block; }
+  #plot .pad { cursor:pointer; }
+  #plot .pad:hover polygon, #plot .pad:hover circle { fill:var(--accent); }
+  #plot .pad.active polygon, #plot .pad.active circle { fill:var(--accent); }
+  .claw { display:flex; align-items:center; gap:12px; }
+  .claw-ico { width:46px; height:46px; flex:none; }
+  .config { display:grid; gap:14px; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); }
+  .config .block { background:#191d24; border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .config h3 { font-size:13px; margin:0 0 4px; }
+  .config .fields { display:grid; grid-template-columns:1fr auto; gap:6px 10px;
+                    align-items:center; margin:10px 0; }
+  .config label { color:var(--dim); font-size:12px; }
+  .config select { font:inherit; color:var(--txt); background:#11141a;
+                   border:1px solid var(--line); border-radius:8px; padding:7px; }
+  .applied { font-size:11px; color:var(--ok); min-height:16px; }
+  .joints { display:grid; gap:10px; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); }
+  .joint { display:grid; grid-template-columns:1fr auto auto auto; gap:8px; align-items:center;
+           background:#191d24; border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .joint .angle { font-variant-numeric:tabular-nums; color:var(--dim); min-width:68px;
+                  text-align:right; }
+  .joint button { min-width:40px; font-size:16px; line-height:1; }
+  .warn { border-left:3px solid var(--warn); padding:9px 12px; background:#2a2418;
+          border-radius:0 8px 8px 0; color:#f5d08a; margin-bottom:12px; }
+</style>
+</head>
+<body>
+<h1>Dobot V1.0 control</h1>
+
+<div class="bar">
+  <span class="pill"><span class="dot" id="link-dot"></span><span id="link-text">connecting…</span></span>
+  <span class="pill"><span class="dot" id="motion-dot"></span><span id="motion-text">motion off</span></span>
+  <button id="motion-btn" class="primary">Enable motion</button>
+  <button id="reset-btn" class="danger" title="Reboots the controller">Reset controller</button>
+  <label class="inline">Speed <input id="speed" type="number" value="50" min="10" max="100" step="5"> %</label>
+  <label class="inline" title="Off lets the claw swing round with the arm instead">
+    <input type="checkbox" id="hold-wrist" checked> Hold claw angle
+  </label>
+</div>
+
+<div class="err hidden" id="err"></div>
+<div class="warn hidden" id="notice"></div>
+
+<div class="layout">
+  <div class="panel">
+    <h2>Work surface — top view</h2>
+    <svg id="plot" width="620" height="620" viewBox="0 0 620 620"></svg>
+    <div class="hint">
+      Click inside the ring to add a stop; the arm walks the stops in order.
+      <kbd>Shift</kbd>+click goes straight there and drops the rest of the path. Hold the
+      arrows or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to jog,
+      <kbd>Q</kbd><kbd>E</kbd> to rotate the wrist.
+    </div>
+    <div class="bar" style="margin:10px 0 0">
+      <span class="pill" id="path-text">no path queued</span>
+      <button id="path-clear">Clear path</button>
+    </div>
+    <div class="hint" id="hover-text">Hover the ring to read a position.</div>
+    <div class="hint" id="reach-text">…</div>
+    <div class="hint" id="base-text"></div>
+    <div class="hint">
+      The solid ring is what the arm can reach <em>at its current height</em>; the dashed
+      outline is the best it manages at any height. Change the height and the ring resizes.
+      The amber line at the back is the 180° seam — crossing it makes the arm swing the
+      long way round.
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>Height</h2>
+      <div class="row">
+        <button data-axis="z" data-dir="-1">Down <kbd>Ctrl</kbd></button>
+        <button data-axis="z" data-dir="1">Up <kbd>Space</kbd></button>
+      </div>
+      <div class="hint">The desk floor is the only software limit; down stops there.</div>
+    </div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>Gripper</h2>
+      <div class="claw">
+        <svg class="claw-ico" id="claw-ico" viewBox="0 0 40 40"></svg>
+        <div style="flex:1">
+          <button id="claw-btn" style="width:100%">…</button>
+          <div class="hint" style="margin-top:6px"><kbd>F</kbd> toggle</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>Live telemetry</h2>
+      <table id="telemetry"><tbody><tr><td>waiting…</td><td></td></tr></tbody></table>
+      <h2 style="margin-top:14px">Target</h2>
+      <table id="target"><tbody><tr><td>waiting…</td><td></td></tr></tbody></table>
+    </div>
+  </div>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <h2>Free control — one motor at a time</h2>
+  <div class="hint" style="margin:-4px 0 12px">
+    Joint jog (protocol state 2) drives a single motor and skips the cartesian solver, so
+    it reaches poses the work-surface view cannot. The claw stays put here because nothing
+    commands the wrist. The base stops itself at ±360° to avoid winding up its cabling.
+  </div>
+  <div class="joints" id="joints"></div>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <h2>Controller configuration</h2>
+  <div class="hint" style="margin:-4px 0 12px">
+    Spec 2.3.3 says the controller wants these set before it is asked to move. Nothing is
+    sent until you press Apply, and the controller forgets them on reboot.
+  </div>
+  <div class="config" id="config"></div>
+</div>
+
+<script>
+// Telemetry reports base == atan2(y, x) exactly, so the cartesian frame is polar about
+// the shoulder: +x points straight out from the base, +y swings counter-clockwise.
+const VIEW_DIRS = {
+  front: { axis: 'x', dir: +1, key: 'w' },
+  back:  { axis: 'x', dir: -1, key: 's' },
+  left:  { axis: 'y', dir: +1, key: 'a' },
+  right: { axis: 'y', dir: -1, key: 'd' },
+};
+const ROTATE_DIRS = {
+  ccw: { axis: 'r', dir: -1, key: 'q' },
+  cw:  { axis: 'r', dir: +1, key: 'e' },
+};
+const HEIGHT_KEYS = { ' ': { axis: 'z', dir: +1 }, Control: { axis: 'z', dir: -1 } };
+const CLAW_KEY = 'f';
+
+// Joint jog reuses the cartesian axis codes to mean motors instead (spec table 2.5).
+const JOINTS = [
+  { axis: 'x', name: 'Base', field: 'base', note: 'joint 1 — turns the whole arm' },
+  { axis: 'y', name: 'Rear arm', field: 'rear_arm', note: 'joint 2 — shoulder, -5 to 85' },
+  { axis: 'z', name: 'Fore arm', field: 'fore_arm', note: 'joint 3 — elbow, -5 to 95' },
+  { axis: 'r', name: 'Wrist', field: 'r', note: 'joint 4 — claw rotation' },
+];
+
+// Parameter blocks from spec 2.3.3. Field names and their order must match CONFIG_BLOCKS
+// in server.py; the third entry is the starting value shown in the form.
+const CONFIG_BLOCKS = [
+  { id: 'playback', title: 'Target moves',
+    note: 'Limits for click-to-move and absolute targets (state 9, mode 1).',
+    fields: [
+      ['joint_speed', 'joint speed', 200],
+      ['joint_accel', 'joint acceleration', 200],
+      ['wrist_speed', 'wrist speed', 200],
+      ['wrist_accel', 'wrist acceleration', 200],
+      ['linear_speed', 'linear speed', 200],
+      ['linear_accel', 'linear acceleration', 200],
+      ['pause', 'default pause (s)', 0],
+      ['jump_height', 'JUMP height (mm)', 20],
+    ] },
+  { id: 'teach', title: 'Jogging',
+    note: 'Used while an arrow or key is held (state 9, mode 0).',
+    fields: [
+      ['joint_speed', 'joint jog speed', 100],
+      ['joint_accel', 'joint jog acceleration', 100],
+      ['wrist_speed', 'wrist speed', 100],
+      ['wrist_accel', 'wrist acceleration', 100],
+      ['linear_speed', 'linear jog speed', 100],
+      ['linear_accel', 'linear jog acceleration', 100],
+    ] },
+  { id: 'ratio', title: 'Speed scaling',
+    note: 'Percentages applied on top of the limits above (state 10).',
+    fields: [
+      ['playback_accel_pct', 'move acceleration %', 50],
+      ['playback_speed_pct', 'move speed %', 50],
+      ['teach_speed_pct', 'jog speed %', 50],
+    ] },
+  { id: 'effector', title: 'End effector',
+    note: 'Picks the tool centre offset (state 9, mode 4).',
+    fields: [['kind', 'tool', 1, [[0, 'suction cup'], [1, 'gripper'], [2, 'laser']]]] },
+  { id: 'writing', title: 'Writing / laser',
+    note: 'Acceleration for traced paths (state 9, mode 2).',
+    fields: [['acceleration', 'acceleration', 100]] },
+  { id: 'initial_angles', title: 'Declare real joint angles',
+    note: 'Corrects the pose the controller dead-reckons from power-up. Reported position will jump.',
+    confirm: 'This rewrites where the controller thinks the arm is. Continue?',
+    fields: [['rear_arm', 'rear arm angle', 0], ['fore_arm', 'fore arm angle', 0]] },
+];
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SIZE = 620, C = SIZE / 2;
+const RANGE_MM = 360;                 // half-width of the plot in millimetres
+const SCALE = (SIZE / 2 - 20) / RANGE_MM;
+
+// Recovered from 606 logged poses by least-squares on r = L1*sin(rear) + L2*cos(fore) + d
+// and z = L1*cos(rear) - L2*sin(fore) + c. Residual was 0.000 mm over 1212 equations, so
+// these are the firmware's own constants rather than a fit to them.
+const ARM = { shoulderR: 55.07, shoulderZ: 0, upper: 135, fore: 160 };
+
+// Measured by joint-jogging to the stops (joint_sweep*.json, coupling_scan.json). The
+// two arm joints are coupled: the rear arm can never lead the fore arm by more than
+// maxLead, which is what stops it rising at all when the fore arm is down. Holding that
+// constraint, the model's furthest reach (316.2 mm) matches the arm's best measured
+// reach (316.5 mm). maxLag is the widest gap ever observed, not a probed limit.
+const JOINT = { rearMin: -5.0, rearMax: 85.0, foreMin: -5.38, foreMax: 94.92,
+                maxLead: 34.33, maxLag: 62.60 };
+const Z_BIN = 2;  // mm
+
+// Sweep the feasible joint region, map each pose through the kinematics, and keep the
+// radius range per height band. Sampling beats solving: the boundary is a curve.
+const ENVELOPE = (() => {
+  const bins = new Map();
+  const rad = Math.PI / 180;
+  for (let a = JOINT.rearMin; a <= JOINT.rearMax; a += 0.5) {
+    for (let b = JOINT.foreMin; b <= JOINT.foreMax; b += 0.5) {
+      const lead = a - b;
+      if (lead > JOINT.maxLead || lead < -JOINT.maxLag) continue;
+      const r = ARM.upper * Math.sin(a * rad) + ARM.fore * Math.cos(b * rad) + ARM.shoulderR;
+      const z = ARM.upper * Math.cos(a * rad) - ARM.fore * Math.sin(b * rad) + ARM.shoulderZ;
+      const key = Math.round(z / Z_BIN);
+      const cur = bins.get(key);
+      if (cur === undefined) bins.set(key, [r, r]);
+      else { if (r < cur[0]) cur[0] = r; if (r > cur[1]) cur[1] = r; }
+    }
+  }
+  return bins;
+})();
+
+const MAX_REACH = Math.max(...[...ENVELOPE.values()].map(v => v[1]));
+
+// Reach depends on height, which is why a point out of range at one height becomes
+// reachable at another.
+function reachAtZ(z) {
+  const band = ENVELOPE.get(Math.round(z / Z_BIN));
+  return band ? { inner: band[0], outer: band[1] } : null;
+}
+
+let armPos = null;                    // {x, y} in arm coordinates
+let armZ = null;
+let armBase = null;
+let motionEnabled = false;
+let clawState = 'open';
+
+const wrapDeg = a => ((a % 360) + 540) % 360 - 180;
+
+const el = id => document.getElementById(id);
+
+// --- plot -----------------------------------------------------------------
+
+// Operator standing behind the base: front is up the screen, left is left - so screen-up
+// is arm +x and screen-left is arm +y.
+const toScreen = (x, y) => ({ sx: C - y * SCALE, sy: C - x * SCALE });
+const toArm = (sx, sy) => ({ x: (C - sy) / SCALE, y: (C - sx) / SCALE });
+
+function svg(tag, attrs, parent) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function arrow(group, dirName, points, labelX, labelY, label) {
+  const g = svg('g', { class: 'pad', 'data-dir-name': dirName }, group);
+  svg('polygon', { points, fill: '#39414e', stroke: '#11141a', 'stroke-width': 1 }, g);
+  const t = svg('text', {
+    x: labelX, y: labelY, fill: '#e6e9ef', 'font-size': 12, 'font-weight': 700,
+    'text-anchor': 'middle', 'dominant-baseline': 'middle', 'pointer-events': 'none',
+  }, g);
+  t.textContent = label;
+  return g;
+}
+
+function drawStatic() {
+  const plot = el('plot');
+  plot.innerHTML = '';
+
+  svg('rect', { x: 0, y: 0, width: SIZE, height: SIZE, fill: '#11141a', rx: 8 }, plot);
+
+  // Dashed outline: the best the arm can do at any height. Solid rings: the slice it can
+  // reach right now, resized by drawReach as z changes.
+  svg('circle', { cx: C, cy: C, r: MAX_REACH * SCALE, fill: '#161b24', stroke: '#242b36',
+                  'stroke-dasharray': '2 5' }, plot);
+  svg('circle', { id: 'reach-outer', cx: C, cy: C, r: 0, fill: '#182030',
+                  stroke: '#2c323c' }, plot);
+  svg('circle', { id: 'reach-inner', cx: C, cy: C, r: 0, fill: '#11141a',
+                  stroke: '#2c323c' }, plot);
+
+  for (const mm of [100, 200, 300]) {
+    svg('circle', { cx: C, cy: C, r: mm * SCALE, fill: 'none', stroke: '#222934',
+                    'stroke-dasharray': '3 4' }, plot);
+    const t = svg('text', { x: C + 4, y: C - mm * SCALE - 3, fill: '#5b6472', 'font-size': 10 }, plot);
+    t.textContent = mm + 'mm';
+  }
+
+  svg('line', { x1: 20, y1: C, x2: SIZE - 20, y2: C, stroke: '#222934' }, plot);
+  svg('line', { x1: C, y1: 20, x2: C, y2: SIZE - 20, stroke: '#222934' }, plot);
+
+  const labels = [['FRONT', C, 30], ['BACK', C, SIZE - 24], ['LEFT', 42, C], ['RIGHT', SIZE - 44, C]];
+  for (const [text, x, y] of labels) {
+    const t = svg('text', { x, y, fill: '#5b6472', 'font-size': 11, 'letter-spacing': 1.5,
+                            'text-anchor': 'middle' }, plot);
+    t.textContent = text;
+  }
+
+  // Arm angle +-180 lands straight back. atan2 flips sign across it, and the firmware
+  // answers a 4 deg request there with a ~356 deg sweep the other way.
+  svg('line', { x1: C, y1: C, x2: C, y2: SIZE - 20, stroke: 'var(--warn)',
+                'stroke-width': 2, 'stroke-dasharray': '6 4', 'stroke-opacity': .55 }, plot);
+  const seam = svg('text', { x: C + 8, y: SIZE - 40, fill: 'var(--warn)', 'font-size': 10,
+                             'fill-opacity': .8 }, plot);
+  seam.textContent = '180° seam';
+
+  // Base of the arm.
+  svg('circle', { cx: C, cy: C, r: 7, fill: '#39414e', stroke: '#5b6472' }, plot);
+
+  svg('line', { id: 'reach-line', x1: C, y1: C, x2: C, y2: C,
+                stroke: '#4c8dff', 'stroke-width': 2, 'stroke-dasharray': '4 4' }, plot);
+  svg('g', { id: 'path' }, plot);
+  svg('g', { id: 'marker' }, plot);
+}
+
+// The target plus anything still queued behind it, chained from where the arm is now.
+// Returns how many stops are actually outstanding.
+function drawPath(target, waypoints) {
+  const g = el('plot').querySelector('#path');
+  g.innerHTML = '';
+  // A target the arm is already sitting on has no leg left to draw.
+  const current = target && armPos
+    && Math.hypot(target.x - armPos.x, target.y - armPos.y) > 2 ? [target] : [];
+  const stops = current.concat(waypoints || []);
+  if (!armPos || !stops.length) return 0;
+  let prev = toScreen(armPos.x, armPos.y);
+  stops.forEach((p, i) => {
+    const s = toScreen(p.x, p.y);
+    svg('line', { x1: prev.sx, y1: prev.sy, x2: s.sx, y2: s.sy, stroke: '#4c8dff',
+                  'stroke-width': 1.5, 'stroke-dasharray': '5 4',
+                  'stroke-opacity': i ? .7 : .35 }, g);
+    svg('circle', { cx: s.sx, cy: s.sy, r: 9, fill: '#14171c', stroke: '#4c8dff',
+                    'stroke-width': 1.5, 'fill-opacity': .9 }, g);
+    const label = svg('text', { x: s.sx, y: s.sy + 1, fill: '#9cc2ff', 'font-size': 10,
+                                'font-weight': 700, 'text-anchor': 'middle',
+                                'dominant-baseline': 'middle',
+                                'pointer-events': 'none' }, g);
+    label.textContent = i + 1;
+    prev = s;
+  });
+  return stops.length;
+}
+function drawReach(z) {
+  const band = z === null ? null : reachAtZ(z);
+  const plot = el('plot');
+  plot.querySelector('#reach-outer').setAttribute('r', band ? band.outer * SCALE : 0);
+  plot.querySelector('#reach-inner').setAttribute('r', band ? band.inner * SCALE : 0);
+  el('reach-text').textContent = band
+    ? `At z ${z.toFixed(0)} mm the arm reaches ${band.inner.toFixed(0)}\u2013`
+      + `${band.outer.toFixed(0)} mm from the base.`
+    : 'Height is outside the arm\u2019s range.';
+}
+
+function drawMarker() {
+  const marker = el('plot').querySelector('#marker');
+  marker.innerHTML = '';
+  if (!armPos) return;
+
+  const raw = toScreen(armPos.x, armPos.y);
+  // Keep the pad on screen even when the arm is parked outside the drawn range.
+  const pad = 70;
+  const sx = Math.min(SIZE - pad, Math.max(pad, raw.sx));
+  const sy = Math.min(SIZE - pad, Math.max(pad, raw.sy));
+  const clamped = sx !== raw.sx || sy !== raw.sy;
+
+  const line = el('plot').querySelector('#reach-line');
+  line.setAttribute('x2', sx);
+  line.setAttribute('y2', sy);
+
+  const g = svg('g', { transform: `translate(${sx} ${sy})` }, marker);
+  svg('circle', { r: 9, fill: '#4c8dff', 'fill-opacity': clamped ? .1 : .25,
+                  stroke: clamped ? '#f0b429' : '#4c8dff', 'stroke-width': 2 }, g);
+
+  // Directional pad. Arrows sit around the arm and follow it.
+  const near = 18, far = 46, half = 14;
+  arrow(g, 'front', `0,${-far} ${-half},${-near} ${half},${-near}`, 0, -far + 14, 'W');
+  arrow(g, 'back',  `0,${far} ${-half},${near} ${half},${near}`,    0,  far - 14, 'S');
+  arrow(g, 'left',  `${-far},0 ${-near},${-half} ${-near},${half}`, -far + 14, 0, 'A');
+  arrow(g, 'right', `${far},0 ${near},${-half} ${near},${half}`,     far - 14, 0, 'D');
+
+  // Wrist rotation sits on the diagonals, clear of the arrows.
+  rotateButton(g, 'ccw', -44, -44, 'Q', '↺');
+  rotateButton(g, 'cw', 44, -44, 'E', '↻');
+}
+
+function rotateButton(parent, dirName, dx, dy, key, glyph) {
+  const g = svg('g', { class: 'pad', 'data-dir-name': dirName,
+                       transform: `translate(${dx} ${dy})` }, parent);
+  svg('circle', { r: 15, fill: '#39414e', stroke: '#11141a' }, g);
+  const sym = svg('text', { x: 0, y: -1, fill: '#e6e9ef', 'font-size': 15,
+                            'text-anchor': 'middle', 'dominant-baseline': 'middle',
+                            'pointer-events': 'none' }, g);
+  sym.textContent = glyph;
+  const lbl = svg('text', { x: 0, y: 26, fill: '#9aa4b2', 'font-size': 10,
+                            'font-weight': 700, 'text-anchor': 'middle',
+                            'pointer-events': 'none' }, g);
+  lbl.textContent = key;
+}
+
+function drawClaw() {
+  const ico = el('claw-ico');
+  ico.innerHTML = '';
+  const closed = clawState === 'closed';
+  const spread = closed ? 4 : 11;
+  const colour = closed ? '#f0b429' : '#43b581';
+  svg('rect', { x: 17, y: 4, width: 6, height: 10, rx: 2, fill: '#5b6472' }, ico);
+  for (const side of [-1, 1]) {
+    svg('path', {
+      d: `M 20 14 L ${20 + side * spread} 24 L ${20 + side * spread} 34`,
+      fill: 'none', stroke: colour, 'stroke-width': 4, 'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }, ico);
+  }
+}
+
+// --- actions --------------------------------------------------------------
+
+function speedFor() {
+  const v = Number(el('speed').value);
+  return Math.min(100, Math.max(10, v || 50));
+}
+
+async function post(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function jogStart(axis, direction, joint) {
+  try {
+    render(await post('/api/jog_start',
+                      { axis, direction, speed: speedFor(), joint: !!joint }));
+  } catch (e) { showError(e.message); }
+}
+
+async function jogStop() {
+  try { render(await post('/api/jog_stop')); }
+  catch (e) { showError(e.message); }
+}
+
+async function setClaw(action) {
+  try { render(await post('/api/gripper', { action })); }
+  catch (e) { showError(e.message); }
+}
+
+function toggleClaw() {
+  setClaw(clawState === 'open' ? 'close' : 'open');
+}
+
+async function gotoPoint(x, y, append) {
+  try { render(await post('/api/goto', { x, y, append: !!append })); }
+  catch (e) { showError(e.message); }
+}
+
+function eventToArm(ev) {
+  const rect = el('plot').getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (SIZE / rect.width);
+  const sy = (ev.clientY - rect.top) * (SIZE / rect.height);
+  const { x, y } = toArm(sx, sy);
+  return { x, y, radius: Math.hypot(x, y), band: armZ === null ? null : reachAtZ(armZ) };
+}
+
+// --- free control ---------------------------------------------------------
+
+function buildJoints() {
+  const host = el('joints');
+  host.innerHTML = JOINTS.map(j => `
+    <div class="joint">
+      <div><strong>${j.name}</strong>
+        <div class="hint" style="margin:0">${j.note}</div></div>
+      <div class="angle" data-angle="${j.field}">&ndash;</div>
+      <button data-joint="${j.axis}" data-dir="-1" title="${j.name} minus">&minus;</button>
+      <button data-joint="${j.axis}" data-dir="1" title="${j.name} plus">+</button>
+    </div>`).join('');
+  for (const btn of host.querySelectorAll('button[data-joint]')) {
+    btn.addEventListener('pointerdown', ev => {
+      ev.preventDefault();
+      startHold('pointer',
+                jogControl(btn.dataset.joint, Number(btn.dataset.dir), [btn], true));
+    });
+  }
+}
+
+function renderJoints(telemetry, connected) {
+  for (const j of JOINTS) {
+    el('joints').querySelector(`[data-angle="${j.field}"]`).textContent =
+      telemetry ? telemetry[j.field].toFixed(2) + '\u00b0' : '\u2013';
+  }
+  for (const btn of el('joints').querySelectorAll('button[data-joint]')) {
+    btn.disabled = !connected;
+  }
+}
+
+// --- configuration --------------------------------------------------------
+function fieldInput([name, , value, options]) {
+  if (!options) return `<input type="number" step="any" data-field="${name}" value="${value}">`;
+  const opts = options.map(([v, text]) =>
+    `<option value="${v}"${v === value ? ' selected' : ''}>${text}</option>`).join('');
+  return `<select data-field="${name}">${opts}</select>`;
+}
+
+// Built once: re-rendering it on every poll would wipe whatever is half-typed.
+function buildConfig() {
+  const host = el('config');
+  for (const block of CONFIG_BLOCKS) {
+    const card = document.createElement('div');
+    card.className = 'block';
+    card.innerHTML =
+      `<h3>${block.title}</h3><div class="hint" style="margin-top:0">${block.note}</div>` +
+      '<div class="fields">' +
+      block.fields.map(f => `<label>${f[1]}</label><div>${fieldInput(f)}</div>`).join('') +
+      `</div><button data-apply="${block.id}" style="width:100%">Apply</button>` +
+      `<div class="applied" data-applied="${block.id}"></div>`;
+    host.appendChild(card);
+  }
+  host.addEventListener('click', applyConfig);
+}
+
+async function applyConfig(ev) {
+  const btn = ev.target.closest('button[data-apply]');
+  if (!btn) return;
+  const block = CONFIG_BLOCKS.find(b => b.id === btn.dataset.apply);
+  if (block.confirm && !confirm(block.confirm)) return;
+  const values = {};
+  for (const node of btn.closest('.block').querySelectorAll('[data-field]')) {
+    values[node.dataset.field] = Number(node.value);
+  }
+  btn.disabled = true;
+  try { render(await post('/api/config', { block: block.id, values })); }
+  catch (e) { showError(e.message); }
+  finally { btn.disabled = false; }
+}
+
+function renderConfig(applied) {
+  for (const block of CONFIG_BLOCKS) {
+    const sent = applied && applied[block.id];
+    el('config').querySelector(`[data-applied="${block.id}"]`).textContent =
+      sent ? 'sent ' + block.fields.map(f => sent[f[0]]).join(' / ') : '';
+  }
+}
+
+// --- press and hold -------------------------------------------------------
+
+const held = new Map();
+
+function startHold(key, spec) {
+  if (held.has(key)) return;
+  held.set(key, spec);
+  spec.start();
+}
+
+function stopHold(key) {
+  const spec = held.get(key);
+  if (spec === undefined) return;
+  held.delete(key);
+  spec.stop();
+}
+
+function stopAllHolds() {
+  for (const key of [...held.keys()]) stopHold(key);
+}
+
+function jogControl(axis, dir, nodes, joint) {
+  return {
+    start: () => { nodes.forEach(n => n && n.classList.add('active')); jogStart(axis, dir, joint); },
+    stop: () => { nodes.forEach(n => n && n.classList.remove('active')); jogStop(); },
+  };
+}
+
+function padNode(dirName) {
+  return el('plot').querySelector(`.pad[data-dir-name="${dirName}"]`);
+}
+
+function heightNode(dir) {
+  return document.querySelector(`button[data-axis="z"][data-dir="${dir}"]`);
+}
+
+function controlForKey(key) {
+  for (const [name, spec] of Object.entries(VIEW_DIRS)) {
+    if (spec.key === key) return jogControl(spec.axis, spec.dir, [padNode(name)]);
+  }
+  for (const [name, spec] of Object.entries(ROTATE_DIRS)) {
+    if (spec.key === key) return jogControl(spec.axis, spec.dir, [padNode(name)]);
+  }
+  const h = HEIGHT_KEYS[key];
+  if (h) return jogControl(h.axis, h.dir, [heightNode(h.dir)]);
+  return null;
+}
+
+// --- wiring ---------------------------------------------------------------
+
+el('plot').addEventListener('pointerdown', ev => {
+  const pad = ev.target.closest('.pad');
+  if (pad) {
+    ev.preventDefault();
+    const name = pad.dataset.dirName;
+    const spec = VIEW_DIRS[name] || ROTATE_DIRS[name];
+    startHold('pointer', jogControl(spec.axis, spec.dir, [pad]));
+    return;
+  }
+  const { x, y, radius, band } = eventToArm(ev);
+  if (!band) { showError('No telemetry yet, so the reachable area is unknown.'); return; }
+  if (radius < band.inner || radius > band.outer) {
+    showError(`That point is ${radius.toFixed(0)} mm out, but at z ${armZ.toFixed(0)} mm `
+              + `the arm only reaches ${band.inner.toFixed(0)}\u2013${band.outer.toFixed(0)} mm. `
+              + 'Change the height, or pick a point inside the solid ring.');
+    return;
+  }
+  // The firmware aims at atan2(y, x), which only spans -180..180, and it drives there
+  // from the raw accumulated base. So both a seam crossing and a wound-up base show up
+  // the same way: as a swing of more than half a turn.
+  const targetDeg = Math.atan2(y, x) * 180 / Math.PI;
+  const swing = armBase === null ? 0 : targetDeg - armBase;
+  if (Math.abs(swing) > 180) {
+    const wound = Math.abs(armBase) > 180
+      ? ` The base is wound to ${armBase.toFixed(0)}\u00b0, so it has to unwind first.` : '';
+    if (!confirm(`Reaching that point swings the base ${swing.toFixed(0)}\u00b0 \u2014 the long `
+                 + `way round, past the seam at the back.${wound} Continue?`)) return;
+  }
+  showError('');
+  // Clicks build up a path; shift jumps straight there and drops whatever was queued.
+  gotoPoint(x, y, !ev.shiftKey);
+});
+
+el('plot').addEventListener('pointermove', ev => {
+  if (ev.target.closest('.pad')) return;
+  const { x, y, radius, band } = eventToArm(ev);
+  const ok = band && radius >= band.inner && radius <= band.outer;
+  el('hover-text').textContent =
+    `x ${x.toFixed(0)}  y ${y.toFixed(0)}  \u2014  ${radius.toFixed(0)} mm from the base`
+    + (band ? (ok ? ' \u2014 reachable' : ' \u2014 OUT OF REACH at this height') : '');
+  el('hover-text').style.color = band && !ok ? 'var(--warn)' : '';
+});
+
+el('plot').addEventListener('pointerleave', () => {
+  el('hover-text').textContent = 'Hover the ring to read a position.';
+  el('hover-text').style.color = '';
+});
+
+for (const dir of [-1, 1]) {
+  heightNode(dir).addEventListener('pointerdown', ev => {
+    ev.preventDefault();
+    startHold('pointer', jogControl('z', dir, [ev.currentTarget]));
+  });
+}
+
+for (const type of ['pointerup', 'pointercancel']) {
+  document.addEventListener(type, () => stopHold('pointer'));
+}
+
+el('claw-btn').addEventListener('click', toggleClaw);
+
+el('motion-btn').addEventListener('click', async () => {
+  try { render(await post('/api/motion', { enabled: !motionEnabled })); }
+  catch (e) { showError(e.message); }
+});
+
+el('reset-btn').addEventListener('click', async () => {
+  if (!confirm('Reboot the controller? The gripper will cycle.')) return;
+  try { render(await post('/api/reset')); }
+  catch (e) { showError(e.message); }
+});
+
+el('hold-wrist').addEventListener('change', async ev => {
+  try { render(await post('/api/wrist', { hold: ev.target.checked })); }
+  catch (e) { showError(e.message); }
+});
+
+el('path-clear').addEventListener('click', async () => {
+  try { render(await post('/api/path_clear')); }
+  catch (e) { showError(e.message); }
+});
+
+document.addEventListener('keydown', ev => {
+  if (ev.target.tagName === 'INPUT') return;  const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (key === CLAW_KEY) { ev.preventDefault(); toggleClaw(); return; }
+  const spec = controlForKey(key);
+  if (!spec) return;
+  ev.preventDefault();
+  if (ev.repeat) return;  // the arm keeps jogging on its own until keyup
+  startHold(key, spec);
+});
+
+document.addEventListener('keyup', ev => {
+  stopHold(ev.key.length === 1 ? ev.key.toLowerCase() : ev.key);
+});
+
+// Losing focus never delivers keyup, which would leave the arm jogging forever.
+window.addEventListener('blur', stopAllHolds);
+document.addEventListener('visibilitychange', stopAllHolds);
+
+// Focus parked in a config field silently kills WASD, so drop it on any click elsewhere.
+document.addEventListener('pointerdown', ev => {
+  if (!ev.target.closest('input, select, textarea') && document.activeElement) {
+    document.activeElement.blur();
+  }
+}, true);
+
+// --- render ---------------------------------------------------------------
+
+function showError(message) {
+  const box = el('err');
+  box.textContent = message || '';
+  box.classList.toggle('hidden', !message);
+}
+
+function rows(table, data, keys) {
+  table.querySelector('tbody').innerHTML = data
+    ? keys.map(k => `<tr><td>${k}</td><td>${data[k].toFixed(2)}</td></tr>`).join('')
+    : '<tr><td>waiting…</td><td></td></tr>';
+}
+
+function render(state) {
+  motionEnabled = state.motion_enabled;
+
+  el('link-dot').className = 'dot ' + (state.connected ? 'ok' : 'bad');
+  el('link-text').textContent = state.connected ? 'connected' : 'no telemetry';
+  el('motion-dot').className = 'dot ' + (state.motion_enabled ? 'ok' : '');
+  el('motion-text').textContent = state.motion_enabled ? 'motion on' : 'motion off';
+  el('motion-btn').textContent = state.motion_enabled ? 'Disable motion' : 'Enable motion';
+  showError(state.error);
+  el('notice').textContent = state.notice || '';
+  el('notice').classList.toggle('hidden', !state.notice);
+  el('hold-wrist').checked = state.hold_wrist !== false;
+
+  if (state.gripper && state.gripper !== clawState) {
+    clawState = state.gripper;
+    drawClaw();
+  }
+  el('claw-btn').textContent = clawState === 'open' ? 'Open — click to close'
+                                                   : 'Closed — click to open';
+  el('claw-btn').className = clawState === 'closed' ? 'primary' : '';
+
+  armPos = state.telemetry ? { x: state.telemetry.x, y: state.telemetry.y } : null;
+  armZ = state.telemetry ? state.telemetry.z : null;
+  armBase = state.telemetry ? state.telemetry.base : null;
+  const wound = armBase !== null && Math.abs(armBase) > 180;
+  el('base-text').textContent = armBase === null ? ''
+    : wound
+      ? `Base is wound to ${armBase.toFixed(0)}\u00b0. Click-to-move can only aim within `
+        + `\u00b1180\u00b0, so the next click will unwind it most of a turn.`
+      : `Base at ${armBase.toFixed(0)}\u00b0.`;
+  el('base-text').style.color = wound ? 'var(--warn)' : '';
+  drawReach(state.telemetry ? state.telemetry.z : null);
+  const stops = drawPath(state.target, state.waypoints);
+  drawMarker();
+
+  el('path-text').textContent = stops
+    ? `path: ${stops} stop${stops > 1 ? 's' : ''} to go`
+    : 'no path queued';
+  el('path-clear').disabled = !stops;
+
+  rows(el('telemetry'), state.telemetry,
+       ['x', 'y', 'z', 'r', 'base', 'rear_arm', 'fore_arm']);
+  rows(el('target'), state.target, ['x', 'y', 'z', 'r']);
+  renderJoints(state.telemetry, state.connected);
+  renderConfig(state.config);
+
+  for (const dir of [-1, 1]) heightNode(dir).disabled = !state.connected;
+}
+
+async function poll() {
+  try { render(await (await fetch('/api/state')).json()); }
+  catch (e) { showError('server unreachable: ' + e.message); }
+}
+
+drawStatic();
+drawClaw();
+buildJoints();
+buildConfig();
+poll();
+setInterval(poll, 300);
+</script>
+</body>
+</html>
