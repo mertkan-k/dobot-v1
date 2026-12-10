@@ -44,11 +44,10 @@ dev = [
 [project.scripts]
 dobot-server = "dobot_v1.server.app:main"
 
-# Fill these in once the GitHub repository exists.
-# [project.urls]
-# Homepage = "https://github.com/<user>/dobot-v1"
-# Issues = "https://github.com/<user>/dobot-v1/issues"
-# Changelog = "https://github.com/<user>/dobot-v1/blob/main/CHANGELOG.md"
+[project.urls]
+Homepage = "https://github.com/mertkan-k/dobot-v1"
+Issues = "https://github.com/mertkan-k/dobot-v1/issues"
+Changelog = "https://github.com/mertkan-k/dobot-v1/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/docs", "/scratch", "/.github"]

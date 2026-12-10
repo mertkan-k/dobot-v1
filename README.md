@@ -1,5 +1,7 @@
 # dobot-v1
 
+[![CI](https://github.com/mertkan-k/dobot-v1/actions/workflows/ci.yml/badge.svg)](https://github.com/mertkan-k/dobot-v1/actions/workflows/ci.yml)
+
 Python driver and web jog UI for the **original Dobot V1.0** robot arm: the Arduino
 Mega controller running Dobot's stock `Dobot_V1.X` firmware over a 9600-baud framed
 serial protocol.
@@ -91,7 +93,7 @@ The protocol reference is Dobot's *Dobot Communication Protocol* document for fi
 ## Development
 
 ```bash
-git clone <this repo> && cd dobot-v1
+git clone https://github.com/mertkan-k/dobot-v1.git && cd dobot-v1
 python -m venv .venv && . .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[server]" --group dev           # needs pip >= 25.1
 
